@@ -4,3 +4,4 @@ logs/
 OBD Bridge.app/
 cars/active.txt
 .DS_Store
+bridge.json
