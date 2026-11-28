@@ -1,0 +1,6 @@
+{
+ "name": "OBDBLE",
+ "address": "",
+ "tcp_port": 35000,
+ "stall_seconds": 15
+}

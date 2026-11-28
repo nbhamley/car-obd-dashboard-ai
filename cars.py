@@ -23,6 +23,13 @@ def active_id():
             return cid
     except Exception:
         pass
+    try:                                    # tracked default for this copy of the project (the Verna)
+        with open(os.path.join(CARS, "default.txt")) as f:
+            cid = f.read().strip()
+        if cid in ids():
+            return cid
+    except Exception:
+        pass
     return (ids() or ["default"])[0]
 
 
@@ -52,17 +59,37 @@ def car_dir(cid=None):
     return d
 
 
+def _cal_match(cid, cal_ids):
+    m = load(cid).get("match", {})
+    return bool(m.get("cal_prefix")) and any((c or "").startswith(m["cal_prefix"]) for c in cal_ids or ())
+
+
 def match(vin=None, cal_ids=()):
-    """Which profile does this car look like? VIN first, then calibration-number prefix."""
+    """Which profile does this car look like? VIN first, then calibration-number prefix.
+    Cars that share an engine (Verna and Creta both use the Gamma 1.6, calibration "GAGS...") match the
+    same prefix, so a profile pinned to a different VIN never claims this car, and the active profile wins a tie."""
     for cid in ids():
         m = load(cid).get("match", {})
         if vin and m.get("vin") == vin:
             return cid
-    for cid in ids():
-        m = load(cid).get("match", {})
-        if m.get("cal_prefix") and any((c or "").startswith(m["cal_prefix"]) for c in cal_ids or ()):
-            return cid
-    return None
+    cands = [cid for cid in ids() if _cal_match(cid, cal_ids)
+             and not (vin and load(cid).get("match", {}).get("vin") and load(cid)["match"]["vin"] != vin)]
+    if active_id() in cands:
+        return active_id()
+    return cands[0] if cands else None
+
+
+def pin_vin(cid, vin):
+    """Remember this car's VIN in its profile, so it is recognised exactly from now on."""
+    if not vin or cid not in ids():
+        return False
+    p = load(cid)
+    m = p.setdefault("match", {})
+    if m.get("vin"):
+        return False
+    m["vin"] = vin
+    save(p)
+    return True
 
 
 def listing():

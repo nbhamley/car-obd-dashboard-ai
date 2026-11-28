@@ -1,0 +1,21 @@
+{
+ "id": "verna",
+ "make": "Hyundai",
+ "short": "Verna",
+ "logo": "hyundai",
+ "name": "Hyundai Verna",
+ "variant": "1.6 Petrol",
+ "year": 2015,
+ "engine": "Gamma 1.6 VTVT · 1,591 cc · 4 cylinders",
+ "fuel_tank": "43 litres",
+ "displacement_l": 1.591,
+ "volumetric_efficiency": 0.85,
+ "fuel_price": 103.0,
+ "currency": "₹",
+ "obd_protocol": "6",
+ "match": {
+  "cal_prefix": "GAGS",
+  "pin_vin": true
+ },
+ "source": "Hyundai India specs for the 2015 Verna 1.6 VTVT petrol (check fuel_tank and fuel_price against your owner's manual and pump). Protocol 6 = CAN 11-bit 500k, with automatic fallback to auto-detect."
+}

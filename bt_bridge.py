@@ -25,14 +25,12 @@ import objc
 from Foundation import NSObject, NSRunLoop, NSDate
 import IOBluetooth
 
+import bridge_config
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONF = {
-    "address": os.environ.get("OBD_BT_ADDR", ""),      # e.g. 01-23-45-67-89-BA; blank = find by name
-    "name": os.environ.get("OBD_BT_NAME", "OBDII"),
-    "tcp_port": int(os.environ.get("OBD_TCP_PORT", "35000")),
-}
+CONF = bridge_config.load()      # bridge.json (the app is started with `open`, so env vars don't reach it)
 STATUS_FILE = os.path.join(HERE, "logs", "bridge_status.json")
-STALL_SECONDS = 6.0      # sent bytes, nothing back for this long -> link is stuck
+STALL_SECONDS = CONF["stall_seconds"]      # sent bytes, nothing back for this long -> link is stuck
 os.makedirs(os.path.join(HERE, "logs"), exist_ok=True)
 
 
@@ -107,10 +105,12 @@ class Bridge:
             d = IOBluetooth.IOBluetoothDevice.deviceWithAddressString_(CONF["address"])
             if d is not None:
                 return d
-        for d in IOBluetooth.IOBluetoothDevice.pairedDevices() or []:
-            if (d.name() or "") == CONF["name"] or (d.name() or "").upper().startswith(("OBD", "ELM", "V-LINK", "VLINK")):
-                return d
-        raise RuntimeError(f"No paired Bluetooth device named {CONF['name']!r}. Pair the adapter in System Settings first.")
+        paired = [(d.name(), d.addressString(), d) for d in IOBluetooth.IOBluetoothDevice.pairedDevices() or []]
+        d = bridge_config.pick(paired, CONF)
+        if d is not None:
+            return d
+        raise RuntimeError(f"No paired Bluetooth device named like {CONF['name']!r}. Pair the adapter in System Settings first, "
+                           "or set its name or address in bridge.json. (BLE-only adapters never appear here: use ble_bridge.py.)")
 
     def open_link(self):
         self.write_status(state="connecting")

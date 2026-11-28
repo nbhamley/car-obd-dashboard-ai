@@ -415,9 +415,13 @@ PARK_POLL_S = 15
 class CarReader(threading.Thread):
     daemon = True
 
-    def __init__(self, state, port, baud):
+    def __init__(self, state, port, baud, protocol=None):
         super().__init__(name="car")
         self.s, self.port, self.baud = state, port, baud
+        # OBD protocol: "auto", or an ELM327 protocol number ("6" = CAN 11-bit 500k, most 2008+ petrol cars).
+        # A fixed protocol skips the adapter's slow auto-search; if it fails we fall back to auto once.
+        self.protocol = None if protocol in (None, "", "auto", "0") else str(protocol).upper()
+        self.learned_protocol = None      # protocol the car answered on last time (reused on reconnect)
         self.jobs = queue.Queue()
         self.c = None
         self.csv = None
@@ -590,8 +594,18 @@ class CarReader(threading.Thread):
         with self.s.lock:
             self.s.conn.update(status="connecting", source=self.port, error=None)
             self.s.bump()
-        c = obd.OBD(self.port, baudrate=self.baud, fast=False, timeout=3, check_voltage=True)
+        first = self.protocol or self.learned_protocol
+        c = obd.OBD(self.port, baudrate=self.baud, protocol=first, fast=False, timeout=3, check_voltage=True)
         st = c.status()
+        if first and st == obd.OBDStatus.OBD_CONNECTED:
+            # adapter and power are fine but the car did not answer on that protocol: try auto-detect once
+            print(f"no answer on protocol {first}; trying auto-detect", flush=True)
+            try:
+                c.interface._ELM327__port.close()
+            except Exception:
+                pass
+            c = obd.OBD(self.port, baudrate=self.baud, protocol=None, fast=False, timeout=3, check_voltage=True)
+            st = c.status()
         if st != obd.OBDStatus.CAR_CONNECTED:
             msg = {"ELM Connected": "Adapter answers but the car does not. Is the ignition on?",
                    "OBD Connected": "Adapter is plugged in but ignition is off. Turn the key to ON or start the engine."}.get(str(st), str(st))
@@ -601,6 +615,7 @@ class CarReader(threading.Thread):
                 pass
             raise CarOff(msg)
         self.c = c
+        self.learned_protocol = str(c.protocol_id())
         self.hook_raw()
         with self.s.lock:
             self.s.conn.update(status="connected", protocol=c.protocol_name(), protocol_id=c.protocol_id(),
@@ -657,9 +672,19 @@ class CarReader(threading.Thread):
         self.vehicle_info()
         self.diagnostics()
         self.open_csv()
-        if not self.s.modules["list"] and not self.load_modules():
+        if not self.is_can():
+            # Manufacturer reads address each module with 11-bit CAN headers (ATSH7E0...). On K-line/KWP cars
+            # that header is invalid and leaves the adapter unable to read standard data, so skip them.
+            self.mfr_targets = []
+            with self.s.lock:
+                self.s.conn["status_note"] = None
+                self.s.modules.update(note="Manufacturer module scan needs a CAN car; this car uses " + str(self.c.protocol_name()))
+        elif not self.s.modules["list"] and not self.load_modules():
             self.scan_modules()
         self.live_loop()
+
+    def is_can(self):
+        return str(self.c.protocol_id()) in ("6", "7", "8", "9")
 
     measured_lambda = None
 
@@ -791,6 +816,10 @@ class CarReader(threading.Thread):
         if guess and guess != cars.active_id():
             self.switch_car(guess, f"recognised by {'VIN' if v.get('vin') else 'calibration number'}")
             raise RuntimeError(f"this is the {cars.load(guess).get('short', guess)}; switching profile")
+        active_match = cars.load(cars.active_id()).get("match", {}) if cars.active_id() in cars.ids() else {}
+        if v.get("vin") and active_match.get("pin_vin") and cars.pin_vin(cars.active_id(), v["vin"]):
+            print(f"VIN {v['vin']} saved to the {cars.active_id()} profile", flush=True)
+            v["profile"] = car_profile()
         with self.s.lock:
             self.s.vehicle = v
             self.s.bump()
@@ -1731,12 +1760,33 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, '{"error":"not found"}')
 
 
+def lan_addresses():
+    """Best-effort list of this computer's LAN IPv4 addresses (for the phone link)."""
+    ips = set()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.connect(("10.255.255.255", 1))          # no packet is sent; this just picks the outgoing interface
+            ips.add(sk.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        ips.update(i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET))
+    except OSError:
+        pass
+    return sorted(ip for ip in ips if not ip.startswith("127."))
+
+
 def main():
     global READER
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", default="socket://127.0.0.1:35000", help="adapter: socket://host:port (bridge) or /dev/cu.*")
     ap.add_argument("--baud", type=int, default=38400)
+    ap.add_argument("--protocol", default=None,
+                    help='OBD protocol: "auto" (default), or ELM327 number 1-9/A, e.g. 6 = ISO 15765-4 CAN 11-bit 500k, '
+                         '5 = ISO 14230 KWP fast init. Default comes from the car profile\'s "obd_protocol" if set.')
     ap.add_argument("--http", type=int, default=8327)
+    ap.add_argument("--host", default="127.0.0.1",
+                    help="address to serve the dashboard on; 0.0.0.0 lets a phone on the same Wi-Fi/hotspot open it")
     ap.add_argument("--demo", action="store_true", help="fake data, no car needed")
     ap.add_argument("--replay", nargs="?", const=os.path.join(HERE, "sample_data"), default=None,
                     help="play back recorded drives from this folder (default: sample_data/)")
@@ -1754,10 +1804,14 @@ def main():
             STATE.reset_for_car()
         READER = ReplayReader(STATE, work, a.replay_skip)
     else:
-        READER = DemoReader(STATE) if a.demo else CarReader(STATE, a.port, a.baud)
+        proto = a.protocol if a.protocol is not None else car_profile().get("obd_protocol")
+        READER = DemoReader(STATE) if a.demo else CarReader(STATE, a.port, a.baud, proto)
     READER.start()
-    srv = ThreadingHTTPServer(("127.0.0.1", a.http), Handler)
+    srv = ThreadingHTTPServer((a.host, a.http), Handler)
     srv.daemon_threads = True
+    if a.host not in ("127.0.0.1", "localhost"):
+        for ip in lan_addresses():
+            print(f"On your phone (same Wi-Fi or hotspot): http://{ip}:{a.http}", flush=True)
     print(f"OBD Live dashboard: http://127.0.0.1:{a.http}  (source: {'replay of ' + a.replay if a.replay else 'demo' if a.demo else a.port})", flush=True)
     srv.serve_forever()
 

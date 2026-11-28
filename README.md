@@ -83,6 +83,30 @@ cd CAR-OBD-Dashboard-AI
 3. Run `./start.sh`. On first run, macOS asks whether **OBD Bridge** may use Bluetooth: click **Allow**.
 4. The dashboard opens at <http://127.0.0.1:8327>.
 
+## Hyundai Verna 2015 on Linux with a BLE adapter
+
+This copy is set up for a **2015 Hyundai Verna 1.6 petrol** (`cars/verna.json`, the default profile) and adds a
+**Bluetooth Low Energy** path for Linux, for adapters such as **OBDBLE** that have no serial port to pair.
+
+```bash
+./setup_linux.sh                         # Ubuntu: venv, bleak, BlueZ; creates bridge.json (adapter name "OBDBLE")
+.venv/bin/python ble_bridge.py --scan    # optional: list nearby BLE devices to find your adapter
+./start_linux.sh                         # BLE bridge + dashboard at http://127.0.0.1:8327
+./start_linux.sh --lan                   # same, and prints a link your iPhone can open on the same Wi-Fi/hotspot
+./stop_linux.sh
+```
+
+- Close any phone app that is connected to the adapter first (for example Car Scanner): a BLE adapter talks to one device at a time.
+- Start the engine, not just the ignition. The dashboard waits in "parked" mode until the battery reads above 13.2 V.
+- The Verna profile asks for protocol 6 (CAN 11-bit 500k) to skip the slow auto-search. If the car doesn't answer
+  on it, the dashboard falls back to auto-detect by itself. Override with `--protocol auto` or `--protocol 5`.
+- Adapter settings live in `bridge.json` (see `bridge.example.json`): `name`, `address`, and optional `ble_service`,
+  `ble_notify`, `ble_write` if your adapter isn't auto-detected. The macOS bridge reads the same file.
+- On first contact the dashboard saves your car's VIN into `cars/verna.json`, so the Verna is never mistaken for the
+  Creta (both use the Gamma 1.6 engine).
+- Hyundai manufacturer module reads now only run on CAN cars; K-line/KWP cars get standard OBD only.
+- `--lan` makes the dashboard reachable by anyone on that network. Use it on your own hotspot or home Wi-Fi.
+
 ## How it works
 
 ```mermaid
